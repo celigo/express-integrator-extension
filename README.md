@@ -54,6 +54,15 @@ winstonInstance
 
 stopServer function stops the express app from listening on the designated port.
 
+### Lifecycle routes
+
+`GET /openConnections` and `GET /stopServer` are for the pod preStop hook, which calls `http://localhost:<port>/...` from inside the container. The hook is the only allowed caller.
+
+- The server allows a connection only when the socket peer address is `127.0.0.1` or `::1` (the IPv4-mapped form `::ffff:127.0.0.1` counts as `127.0.0.1`). Any other address, including other addresses in `127.0.0.0/8`, receives `403` and the process state does not change.
+- `X-Forwarded-For` and `req.ip` are not used.
+- The path must match exactly. A different letter case or a trailing slash is not served.
+- `POST /function` still requires the stack system token. `/livez`, `/readyz`, and `/healthCheck` stay open for probes.
+
 ## Getting Started
 
 Given below are the complete steps to create a working Express based stack.
