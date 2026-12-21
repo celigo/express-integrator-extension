@@ -366,6 +366,12 @@ describe('Express route tests', function () {
     })
 
     it('should accept the system token from the query string and then run the hook', function (done) {
+      var lines = []
+      var write = process.stdout.write
+      process.stdout.write = function (chunk) {
+        lines.push(Buffer.isBuffer(chunk) ? chunk.toString() : String(chunk))
+        return write.apply(process.stdout, arguments)
+      }
       request({
         uri: functionURL + '?access_token=' + encodeURIComponent(systemToken),
         method: 'POST',
@@ -373,9 +379,16 @@ describe('Express route tests', function () {
         body: JSON.stringify(hookPayload()),
         agent: false
       }, function (error, res, body) {
+        process.stdout.write = write
         if (error) return done(error)
         res.statusCode.should.equal(200)
         JSON.parse(body).should.eql(['ok'])
+        var finished = lines.filter(function (line) {
+          return line.indexOf('logName=reqFinished') !== -1 && line.indexOf('url=/function,') !== -1
+        }).join('\n')
+        finished.indexOf('access_token').should.equal(-1)
+        finished.indexOf('_reqId=undefined').should.equal(-1)
+        finished.indexOf('_reqId=').should.not.equal(-1)
         done()
       })
     })
