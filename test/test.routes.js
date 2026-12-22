@@ -1,5 +1,8 @@
 'use strict'
 
+var http = require('http')
+var zlib = require('zlib')
+var request = require('request')
 var testUtil = require('./util')
 
 var port = 7000
@@ -259,6 +262,170 @@ describe('Express route tests', function () {
 
       res.statusCode.should.equal(200)
 
+      done()
+    })
+  })
+
+  describe('request body is parsed only after the system token is accepted', function () {
+    function postRaw (headers, body, callback) {
+      request({
+        uri: functionURL,
+        method: 'POST',
+        headers: Object.assign({ connection: 'close' }, headers),
+        body: body,
+        agent: false
+      }, callback)
+    }
+
+    function hookPayload () {
+      return {
+        diy: true,
+        type: 'hook',
+        function: 'echoResponse',
+        maxResponseSize: 2000,
+        options: {
+          resp: ['ok'],
+          bearerToken: bearerToken
+        }
+      }
+    }
+
+    it('should return 401 for invalid JSON when the token is wrong, without a parse error', function (done) {
+      postRaw({
+        'content-type': 'application/json',
+        authorization: 'Bearer BAD_INTEGRATOR_EXTENSION_SYSTEM_TOKEN'
+      }, '{', function (error, res, body) {
+        if (error) return done(error)
+        res.statusCode.should.equal(401)
+        JSON.parse(body).should.eql({ errors: [{ code: 'unauthorized', message: 'Invalid system token.' }] })
+        done()
+      })
+    })
+
+    it('should return 400 for invalid JSON when the token is valid', function (done) {
+      postRaw({
+        'content-type': 'application/json',
+        authorization: 'Bearer ' + systemToken
+      }, '{', function (error, res) {
+        if (error) return done(error)
+        res.statusCode.should.equal(400)
+        done()
+      })
+    })
+
+    it('should return 401 for a gzip body when the token is wrong', function (done) {
+      postRaw({
+        'content-type': 'application/json',
+        'content-encoding': 'gzip',
+        authorization: 'Bearer BAD_INTEGRATOR_EXTENSION_SYSTEM_TOKEN'
+      }, Buffer.from('not-gzip'), function (error, res, body) {
+        if (error) return done(error)
+        res.statusCode.should.equal(401)
+        JSON.parse(body).should.eql({ errors: [{ code: 'unauthorized', message: 'Invalid system token.' }] })
+        done()
+      })
+    })
+
+    it('should return 400 for a gzip body that cannot be inflated when the token is valid', function (done) {
+      postRaw({
+        'content-type': 'application/json',
+        'content-encoding': 'gzip',
+        authorization: 'Bearer ' + systemToken
+      }, Buffer.from('not-gzip'), function (error, res) {
+        if (error) return done(error)
+        res.statusCode.should.equal(400)
+        done()
+      })
+    })
+
+    it('should run the hook for a valid gzip JSON body and the system token', function (done) {
+      var gzipBody = zlib.gzipSync(Buffer.from(JSON.stringify(hookPayload())))
+      postRaw({
+        'content-type': 'application/json',
+        'content-encoding': 'gzip',
+        authorization: 'Bearer ' + systemToken
+      }, gzipBody, function (error, res, body) {
+        if (error) return done(error)
+        res.statusCode.should.equal(200)
+        JSON.parse(body).should.eql(['ok'])
+        done()
+      })
+    })
+
+    it('should reject a system token that is present only in the JSON body', function (done) {
+      var payload = hookPayload()
+      payload.access_token = systemToken
+      postRaw({
+        'content-type': 'application/json'
+      }, JSON.stringify(payload), function (error, res, body) {
+        if (error) return done(error)
+        res.statusCode.should.equal(401)
+        JSON.parse(body).should.eql({ errors: [{ code: 'unauthorized', message: 'Invalid system token.' }] })
+        done()
+      })
+    })
+
+    it('should accept the system token from the query string and then run the hook', function (done) {
+      var lines = []
+      var write = process.stdout.write
+      process.stdout.write = function (chunk) {
+        lines.push(Buffer.isBuffer(chunk) ? chunk.toString() : String(chunk))
+        return write.apply(process.stdout, arguments)
+      }
+      request({
+        uri: functionURL + '?access_token=' + encodeURIComponent(systemToken),
+        method: 'POST',
+        headers: { 'content-type': 'application/json', connection: 'close' },
+        body: JSON.stringify(hookPayload()),
+        agent: false
+      }, function (error, res, body) {
+        process.stdout.write = write
+        if (error) return done(error)
+        res.statusCode.should.equal(200)
+        JSON.parse(body).should.eql(['ok'])
+        var finished = lines.filter(function (line) {
+          return line.indexOf('logName=reqFinished') !== -1 && line.indexOf('url=/function,') !== -1
+        }).join('\n')
+        finished.indexOf('access_token').should.equal(-1)
+        finished.indexOf('_reqId=undefined').should.equal(-1)
+        finished.indexOf('_reqId=').should.not.equal(-1)
+        done()
+      })
+    })
+
+    it('should return 401 for a chunked gzip body when the token is wrong', function (done) {
+      var req = http.request({
+        host: '127.0.0.1',
+        port: port,
+        path: '/function',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-encoding': 'gzip',
+          connection: 'close',
+          authorization: 'Bearer BAD_INTEGRATOR_EXTENSION_SYSTEM_TOKEN'
+        }
+      }, function (res) {
+        var chunks = []
+        res.on('data', function (chunk) { chunks.push(chunk) })
+        res.on('end', function () {
+          res.statusCode.should.equal(401)
+          JSON.parse(Buffer.concat(chunks).toString()).should.eql({
+            errors: [{ code: 'unauthorized', message: 'Invalid system token.' }]
+          })
+          done()
+        })
+      })
+      req.on('error', done)
+      req.write('not-gzip')
+      req.end()
+    })
+  })
+
+  it('should keep the health route available when no token is sent', function (done) {
+    request({ uri: 'http://127.0.0.1:' + port + '/livez', method: 'GET', headers: { connection: 'close' }, agent: false }, function (error, res) {
+      if (error) return done(error)
+      res.statusCode.should.equal(200)
       done()
     })
   })

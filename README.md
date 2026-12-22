@@ -38,7 +38,7 @@ port
 systemToken
 
 > Required. This needs to be set to the stack's systemToken
-> that you created in integrator.io.
+> that you created in integrator.io. Send it on each request as `Authorization: Bearer <systemToken>`.
 
 maxSockets
 
